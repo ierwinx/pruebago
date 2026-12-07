@@ -1,14 +1,21 @@
 package alumnos
 
 import (
+	"time"
+
 	"net/url"
 	"strconv"
 
 	"go.laravel.com/auth"
+	"go.laravel.com/event"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
+	"go.laravel.com/urls"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
+	"app/events"
 	"app/models"
 )
 
@@ -16,6 +23,13 @@ type Filtros struct {
 	Buscar *string `json:"buscar"`
 	Grado  *int    `json:"grado"`
 	Examen *string `json:"examen"`
+}
+
+func (f *Filtros) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Grado, rule.Between(1, 6)),
+		rule.Field(&f.Examen, rule.In("pendiente", "al_dia")),
+	)
 }
 
 type resumen struct {
@@ -30,7 +44,8 @@ func Index(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	query := model.Query[models.Alumno]().Scope(models.ConResumen)
+	user := models.CurrentUser(r)
+	query := model.Query[models.Alumno]().Scope(models.ConResumen).Scope(models.VisiblesPara(user))
 	params := url.Values{}
 
 	if filtros.Buscar != nil {
@@ -56,7 +71,7 @@ func Index(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	totales, err := totals(r)
+	totales, err := totals(r, user)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -73,7 +88,7 @@ func Create(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	return inertia.Render("Alumnos/Form", inertia.Props{"alumno": nil})
+	return inertia.Render("Alumnos/Form", inertia.Props{"alumno": nil, "observaciones": nil})
 }
 
 func Store(r *web.Request) *web.Response {
@@ -82,7 +97,8 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	alumno := form.alumno()
+	var alumno models.Alumno
+	form.fill(&alumno)
 	if err := model.Create(r, &alumno); err != nil {
 		return web.Fail(err)
 	}
@@ -98,6 +114,10 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	if err := auth.Authorize(r, models.ViewAlumno(&alumno)); err != nil {
+		return web.Fail(err)
+	}
+
 	calificaciones, err := model.Related[models.Calificacion](&alumno, "calificaciones").
 		OrderBy("periodo").
 		OrderBy("materia").
@@ -106,7 +126,17 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	return inertia.Render("Alumnos/Show", inertia.Props{"alumno": alumno, "calificaciones": calificaciones})
+	boleta, err := urls.TemporarySignedRoute(r, "boletas.show", 7*24*time.Hour, "alumno", alumno.ID)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return inertia.Render("Alumnos/Show", inertia.Props{
+		"alumno":         alumno,
+		"calificaciones": calificaciones,
+		"observaciones":  alumno.Notas(),
+		"boleta":         boleta,
+	})
 }
 
 func Edit(r *web.Request) *web.Response {
@@ -119,7 +149,7 @@ func Edit(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	return inertia.Render("Alumnos/Form", inertia.Props{"alumno": alumno})
+	return inertia.Render("Alumnos/Form", inertia.Props{"alumno": alumno, "observaciones": alumno.Notas()})
 }
 
 func Update(r *web.Request) *web.Response {
@@ -133,19 +163,18 @@ func Update(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	cambios := form.alumno()
-	cambios.ID, cambios.CreatedAt = alumno.ID, alumno.CreatedAt
-	if err := model.Save(r, &cambios); err != nil {
+	form.fill(&alumno)
+	if err := model.Save(r, &alumno); err != nil {
 		return web.Fail(err)
 	}
 
 	inertia.Flash(r, "toast", "Alumno actualizado.")
 
-	return web.RedirectRoute("alumnos.show", "alumno", &cambios)
+	return web.RedirectRoute("alumnos.show", "alumno", &alumno)
 }
 
 func Destroy(r *web.Request) *web.Response {
-	if err := auth.Authorize(r, models.ManageAlumnos()); err != nil {
+	if _, err := r.Validate[ConfirmarPassword](); err != nil {
 		return web.Fail(err)
 	}
 
@@ -158,23 +187,34 @@ func Destroy(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	err = event.Dispatch(r, events.AlumnoEliminado{UserID: models.CurrentUser(r).ID, Matricula: alumno.Matricula, IP: r.IP()})
+	if err != nil {
+		return web.Fail(err)
+	}
+
 	inertia.Flash(r, "toast", "Alumno eliminado.")
 
 	return web.RedirectRoute("alumnos.index")
 }
 
-func totals(r *web.Request) (resumen, error) {
+// totals counts only the students the user may see, so a teacher never learns about other groups.
+func totals(r *web.Request, user *models.User) (resumen, error) {
 	var totales resumen
 	var err error
 
-	if totales.Alumnos, err = model.Query[models.Alumno]().Count(r); err != nil {
+	visibles := model.Query[models.Alumno]().Scope(models.VisiblesPara(user))
+	calificaciones := func() *model.Builder[models.Calificacion] {
+		return model.Query[models.Calificacion]().WhereIn("alumno_id", model.Query[models.Alumno]().Scope(models.VisiblesPara(user)).Select("id"))
+	}
+
+	if totales.Alumnos, err = visibles.Count(r); err != nil {
 		return totales, err
 	}
-	if totales.Pendientes, err = model.Query[models.Calificacion]().WhereEq("presento_examen", false).Count(r); err != nil {
+	if totales.Pendientes, err = calificaciones().WhereEq("presento_examen", false).Count(r); err != nil {
 		return totales, err
 	}
 
-	totales.Promedio, err = model.Query[models.Calificacion]().Avg[*float64](r, "calificacion")
+	totales.Promedio, err = calificaciones().Avg[*float64](r, "calificacion")
 
 	return totales, err
 }

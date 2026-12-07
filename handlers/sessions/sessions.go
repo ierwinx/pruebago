@@ -5,11 +5,14 @@ import (
 	"strings"
 
 	"go.laravel.com/auth"
+	"go.laravel.com/event"
 	"go.laravel.com/inertia"
 	"go.laravel.com/rate"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
+
+	"app/events"
 )
 
 type Login struct {
@@ -51,6 +54,9 @@ func Store(r *web.Request) *web.Response {
 		}
 
 		_ = rate.Hit(r, key, limit)
+		if err := event.Dispatch(r, events.LoginFallido{Username: form.Username, IP: r.IP()}); err != nil {
+			return web.Fail(err)
+		}
 
 		return web.Invalid("username", "Usuario o contraseña incorrectos.")
 	}

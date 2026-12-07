@@ -6,11 +6,11 @@ import (
 	"app/models"
 )
 
-// User makes a read-only user whose password is "password".
+// User makes a teacher whose password is "password".
 var User = factory.New(func(fake *factory.Faker) models.User {
 	return models.User{
 		Username: fake.Unique().Email(),
-		Rol:      models.Consulta,
+		Rol:      models.Docente,
 		Password: fake.Password(),
 	}
 })

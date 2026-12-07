@@ -7,3 +7,9 @@
 .env
 /storage/framework/air
 /storage/framework/air-queue
+
+# Self-signed HTTPS certificate generated on first start
+/storage/certs
+
+# macOS Finder metadata
+.DS_Store

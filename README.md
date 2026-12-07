@@ -1,34 +1,101 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Control Escolar — Laravel for Go
 
-## About Laravel
+Aplicación de control escolar (alumnos, calificaciones, boletas en PDF, bitácora, tokens de API y dispositivos) hecha con **[Laravel for Go](https://laravel.com/go/docs)** en el backend e **Inertia + React + TypeScript + Tailwind** en el frontend.
 
-Laravel for Go is a full-stack web framework built for ambitious applications. We believe building software should be a productive, rewarding experience from day one. Laravel gives you everything you need out of the box by handling the foundational pieces of modern web development, such as:
+Es la versión en Go de un mismo proyecto que también existe en Rust ([pruebarust](../pruebarust)), para comparar los dos frameworks con la misma aplicación.
 
-- [Simple, fast routing engine](https://laravel.com/go/docs/routing).
-- Expressive [request validation](https://laravel.com/go/docs/validation).
-- Multiple back-ends for [session](https://laravel.com/go/docs/session) and [cache](https://laravel.com/go/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/go/docs/models).
-- Database agnostic [schema migrations](https://laravel.com/go/docs/migrations).
-- [Robust background job processing](https://laravel.com/go/docs/queues).
-- [Concurrent task management](https://laravel.com/go/docs/tasks).
-- [Durable, fault-tolerant workflows](https://laravel.com/go/docs/workflows).
-- [Real-time event broadcasting](https://laravel.com/go/docs/broadcasting).
-- Modern full-stack frontend integration with [Inertia](https://laravel.com/go/docs/inertia).
+## Requisitos
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+- Go (la versión que indica `go.mod`)
+- Node.js y npm
+- PostgreSQL
 
-## Learning Laravel
+## Instalación
 
-Laravel for Go has extensive and thorough [documentation](https://laravel.com/go/docs), making it a breeze to get started with the framework. If you're new to Laravel for Go, start with the [installation guide](https://laravel.com/go/docs/installation).
+```bash
+cp .env.example .env
+go run . key:generate      # escribe APP_KEY en .env
+npm install && npm run build
+go run . migrate --seed
+```
 
-## Code of Conduct
+## Servidor HTTPS en el puerto 443
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+Al iniciar el servidor, la aplicación levanta HTTPS en el puerto **443** con un certificado autofirmado:
 
-## Security Vulnerabilities
+```bash
+go run .            # o: laravel dev
+```
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+```
+Certificado autofirmado creado en storage/certs/localhost.crt
+HTTPS en https://localhost → http://127.0.0.1:8000
+Server running at `http://127.0.0.1:8000`. Press Ctrl+C to stop.
+```
 
-## License
+Abre **https://localhost**.
 
-Laravel for Go is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+### Cómo funciona
+
+Laravel for Go (v0.2) solo sirve HTTP y no deja conectar TLS a su servidor, que es el que se encarga del apagado ordenado, las *ticks* y el trabajo en segundo plano. Por eso [`https/https.go`](https/https.go) recibe HTTPS en el puerto 443 dentro del mismo proceso y reenvía cada petición al servidor del framework en `127.0.0.1:SERVER_PORT`, agregando los encabezados `X-Forwarded-For`, `-Host` y `-Proto`. `bootstrap/app.go` confía en esos encabezados solo cuando vienen de loopback, así que la app sabe que la petición es segura: las cookies salen con `Secure` y las respuestas llevan HSTS.
+
+| Variable | Valor por defecto | Para qué sirve |
+|---|---|---|
+| `HTTPS_PORT` | *(vacío)* | Puerto HTTPS. Si está vacío, solo se sirve HTTP. |
+| `HTTPS_HOST` | *(todas las interfaces)* | Dirección donde escucha HTTPS. |
+| `HTTPS_CERT` | `storage/certs/localhost.crt` | Certificado (PEM). Se genera si no existe. |
+| `HTTPS_KEY` | `storage/certs/localhost.key` | Llave privada (PEM). |
+| `SERVER_PORT` | `8000` | Puerto HTTP interno del framework. |
+
+- **macOS** deja abrir el puerto 443 sin `sudo` solo si se escucha en todas las interfaces, por eso `HTTPS_HOST` va vacío. Si lo fijas a `127.0.0.1`, necesitarás `sudo`.
+- El certificado es **autofirmado**: el navegador mostrará una advertencia. Para que macOS confíe en él:
+
+  ```bash
+  sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain storage/certs/localhost.crt
+  ```
+
+- `storage/certs/` está en `.gitignore`: la llave privada nunca se sube al repositorio.
+- En producción usa un certificado real (por ejemplo, Let's Encrypt) o un balanceador que termine TLS.
+
+> **Postgres.app:** si la primera petición tarda ~30 s y falla, Postgres.app está esperando que permitas la conexión del binario nuevo. Acepta el aviso o desactiva *"Ask for permission when apps connect"* en sus ajustes.
+
+## Comandos útiles
+
+```bash
+go test ./...          # pruebas
+go vet ./...           # análisis estático
+go run . route:list    # rutas
+go run . queue:work    # worker de colas
+npm run types:check    # TypeScript
+```
+
+## ¿Por qué Laravel for Go?
+
+### Ventajas de Go como lenguaje
+
+- **Un solo binario estático.** `go build` produce un ejecutable sin dependencias; desplegar es copiar un archivo. La compilación cruzada es directa con `GOOS`/`GOARCH`.
+- **Compilación muy rápida.** El ciclo editar → compilar → probar se siente como un lenguaje interpretado, y con `laravel dev` la app se recarga sola.
+- **Concurrencia simple.** Cada petición corre en su propia goroutine; las goroutines y los canales hacen fácil el trabajo concurrente sin *callbacks* ni `async`.
+- **Bajo consumo de memoria y arranque instantáneo**, ideal para contenedores y escalar a cero.
+- **Biblioteca estándar muy completa**: `net/http`, `crypto/tls`, `crypto/x509`… El servidor HTTPS de este proyecto usa solo la biblioteca estándar, incluida la generación del certificado.
+- **Lenguaje pequeño y legible.** Se aprende rápido y el código de distintos equipos se parece, gracias también a `gofmt`.
+
+### Ventajas del framework
+
+- **Todo incluido, al estilo Laravel**: rutas, validación, ORM, migraciones, *seeders* y *factories*, sesiones, caché, colas, *workflows* durables, eventos, correo, SMS, notificaciones, *broadcasting* e Inertia.
+- **Productividad conocida.** Si vienes de Laravel en PHP, los conceptos (middleware, políticas, `migrate`, `queue:work`) se sienten familiares.
+- **Seguridad por defecto**: CSRF, cookies cifradas, *hashing* de contraseñas, limitación de peticiones y validación de proxies de confianza.
+- **Pruebas de primera clase**: cliente HTTP de pruebas y *fakes* de colas, correo y demás subsistemas.
+- **Integración con Inertia + React**: una SPA sin tener que construir ni versionar una API aparte.
+- **Apagado ordenado**: termina las peticiones en curso antes de cerrar.
+
+### Desventajas a considerar
+
+- **Framework joven (v0.2).** La API puede cambiar entre versiones y hay menos ejemplos y paquetes que en Laravel para PHP o en frameworks de Go como Gin o Echo.
+- **No sirve TLS por sí mismo**; por eso este proyecto agrega su propio frente HTTPS.
+- **No es Laravel para PHP**: los conceptos se parecen, pero la API es distinta y no se puede copiar código de PHP.
+- **Go es más verboso** en el manejo de errores (`if err != nil`) y menos expresivo con los tipos que Rust.
+
+## Licencia
+
+MIT. Consulta [LICENSE.md](LICENSE.md).

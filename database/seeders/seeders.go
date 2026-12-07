@@ -37,9 +37,13 @@ func users(ctx context.Context) error {
 		username, password string
 		rol                models.Rol
 		persona            models.Persona
+		grupos             []models.Asignacion
 	}{
-		{"admin", "Admin123!", models.Editor, models.Persona{Nombre: "Ana", Apellidos: "Martínez López", Email: "ana@escuela.test", Puesto: "Directora"}},
-		{"consulta", "Consulta123!", models.Consulta, models.Persona{Nombre: "Carlos", Apellidos: "Ramírez Soto", Email: "carlos@escuela.test", Puesto: "Docente"}},
+		{"admin", "Admin123!", models.Editor, models.Persona{Nombre: "Ana", Apellidos: "Martínez López", Email: "ana@escuela.test", Puesto: "Directora"}, nil},
+		{"docente", "Docente123!", models.Docente, models.Persona{Nombre: "Carlos", Apellidos: "Ramírez Soto", Email: "carlos@escuela.test", Puesto: "Docente"},
+			[]models.Asignacion{{Grado: 1, Grupo: "A"}, {Grado: 2, Grupo: "B"}, {Grado: 3, Grupo: "C"}}},
+		{"docente2", "Docente123!", models.Docente, models.Persona{Nombre: "Laura", Apellidos: "Méndez Ruiz", Email: "laura@escuela.test", Puesto: "Docente"},
+			[]models.Asignacion{{Grado: 4, Grupo: "A"}, {Grado: 5, Grupo: "B"}, {Grado: 6, Grupo: "C"}}},
 	}
 
 	for _, cuenta := range cuentas {
@@ -57,6 +61,13 @@ func users(ctx context.Context) error {
 		persona.UserID = user.ID
 		if err := model.Create(ctx, &persona); err != nil {
 			return err
+		}
+
+		for _, asignacion := range cuenta.grupos {
+			asignacion.UserID = user.ID
+			if err := model.Create(ctx, &asignacion); err != nil {
+				return err
+			}
 		}
 	}
 

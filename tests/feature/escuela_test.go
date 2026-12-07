@@ -15,9 +15,26 @@ import (
 )
 
 func signIn(client *laraveltest.Client, states ...func(*factory.Faker, *models.User)) *laraveltest.Client {
+	user := usuario(client, states...)
+
+	return client.ActingAs(&user)
+}
+
+// usuario creates a user with the persona the pages greet them by.
+func usuario(client *laraveltest.Client, states ...func(*factory.Faker, *models.User)) models.User {
 	user := client.Create(factories.User.State(states...))
 	client.Create(factory.New(func(*factory.Faker) models.Persona {
 		return models.Persona{UserID: user.ID, Nombre: "Ana", Apellidos: "Ruiz", Email: user.Username, Puesto: "Docente"}
+	}))
+
+	return user
+}
+
+// docenteDe signs in a teacher assigned to the student's group.
+func docenteDe(client *laraveltest.Client, alumno models.Alumno) *laraveltest.Client {
+	user := usuario(client)
+	client.Create(factory.New(func(*factory.Faker) models.Asignacion {
+		return models.Asignacion{UserID: user.ID, Grado: alumno.Grado, Grupo: alumno.Grupo}
 	}))
 
 	return client.ActingAs(&user)
@@ -39,18 +56,18 @@ func TestUsersLogInWithTheirUsername(t *testing.T) {
 		AssertGuest()
 }
 
-func TestReadOnlyUsersCannotChangeAnything(t *testing.T) {
+func TestTeachersCannotManageStudents(t *testing.T) {
 	client := tests.New(t)
 	alumno := client.Create(factories.Alumno)
-	viewer := signIn(client)
+	docente := docenteDe(client, alumno)
 	path := "/alumnos/" + strconv.FormatInt(alumno.ID, 10)
 
-	viewer.Get("/alumnos").AssertOK().AssertInertia("Alumnos/Index")
-	viewer.Get(path).AssertOK().AssertInertia("Alumnos/Show")
-	viewer.Get("/alumnos/create").AssertStatus(403)
-	viewer.Get(path + "/edit").AssertStatus(403)
-	viewer.Post("/alumnos", url.Values{}).AssertStatus(403)
-	viewer.Delete(path).AssertStatus(403)
+	docente.Get("/alumnos").AssertOK().AssertInertia("Alumnos/Index")
+	docente.Get(path).AssertOK().AssertInertia("Alumnos/Show")
+	docente.Get("/alumnos/create").AssertStatus(403)
+	docente.Get(path + "/edit").AssertStatus(403)
+	docente.Post("/alumnos", url.Values{}).AssertStatus(403)
+	docente.DeleteJSON(path, map[string]any{"password": "password"}).AssertStatus(403)
 
 	client.AssertDatabaseHas("alumnos", db.Values{"id": alumno.ID})
 }
@@ -83,7 +100,7 @@ func TestEditorsManageStudentsAndGrades(t *testing.T) {
 	editor.Post(path+"/calificaciones", grade)
 	client.AssertDatabaseCount("calificaciones", 1)
 
-	editor.Delete(path)
+	editor.DeleteJSON(path, map[string]any{"password": "password"})
 	client.AssertDatabaseMissing("alumnos", db.Values{"id": alumno.ID})
 	client.AssertDatabaseCount("calificaciones", 0)
 }
@@ -98,4 +115,35 @@ func TestExamFieldsDependOnWhetherItWasTaken(t *testing.T) {
 	})
 
 	client.AssertDatabaseCount("calificaciones", 0)
+}
+
+func TestGradesAreUniquePerSubjectAndPeriod(t *testing.T) {
+	client := tests.New(t)
+	editor := signIn(client, factories.Editor)
+	alumno := client.Create(factories.Alumno)
+	historia := client.Create(factory.New(func(*factory.Faker) models.Calificacion {
+		return models.Calificacion{AlumnoID: alumno.ID, Materia: "Historia", Periodo: 1}
+	}))
+	client.Create(factory.New(func(*factory.Faker) models.Calificacion {
+		return models.Calificacion{AlumnoID: alumno.ID, Materia: "Inglés", Periodo: 1}
+	}))
+	path := "/calificaciones/" + strconv.FormatInt(historia.ID, 10)
+
+	editor.Put(path, url.Values{"materia": {"Inglés"}, "periodo": {"1"}, "presento_examen": {"0"}}).
+		AssertInvalid("materia")
+	editor.Put(path, url.Values{"materia": {"Historia"}, "periodo": {"2"}, "presento_examen": {"0"}}).
+		AssertRedirect("/alumnos/" + strconv.FormatInt(alumno.ID, 10))
+	editor.Post("/alumnos/"+strconv.FormatInt(alumno.ID, 10)+"/calificaciones", url.Values{
+		"materia": {"Química"}, "periodo": {"1"}, "presento_examen": {"0"},
+	}).AssertInvalid("materia")
+
+	client.AssertDatabaseHas("calificaciones", db.Values{"id": historia.ID, "periodo": 2})
+	client.AssertDatabaseCount("calificaciones", 2)
+}
+
+func TestInvalidFiltersAreIgnored(t *testing.T) {
+	client := tests.New(t)
+	viewer := signIn(client)
+
+	viewer.Get("/alumnos?examen=borrado&grado=99").AssertOK().AssertInertia("Alumnos/Index")
 }

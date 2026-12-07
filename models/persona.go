@@ -1,6 +1,10 @@
 package models
 
-import "time"
+import (
+	"time"
+
+	"go.laravel.com/mail"
+)
 
 type Persona struct {
 	ID        int64     `json:"id"`
@@ -15,4 +19,8 @@ type Persona struct {
 
 func (p Persona) NombreCompleto() string {
 	return p.Nombre + " " + p.Apellidos
+}
+
+func (p Persona) MailAddress() mail.Address {
+	return mail.Address{Name: p.NombreCompleto(), Email: p.Email}
 }

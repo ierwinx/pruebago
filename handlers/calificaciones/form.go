@@ -21,7 +21,12 @@ type CalificacionForm struct {
 }
 
 func (CalificacionForm) Authorize(r *web.Request) error {
-	return auth.Authorize(r, models.ManageAlumnos())
+	alumno, err := alumnoDe(r)
+	if err != nil {
+		return err
+	}
+
+	return auth.Authorize(r, models.GradeAlumno(&alumno))
 }
 
 func (f *CalificacionForm) Rules(r *web.Request) (validation.Rules, error) {
@@ -49,6 +54,14 @@ func (f *CalificacionForm) Rules(r *web.Request) (validation.Rules, error) {
 			rule.When(!f.PresentoExamen, prohibited),
 		),
 	), nil
+}
+
+func (f CalificacionForm) fill(calificacion *models.Calificacion) {
+	calificacion.Materia = f.Materia
+	calificacion.Periodo = f.Periodo
+	calificacion.PresentoExamen = f.PresentoExamen
+	calificacion.FechaExamen = f.FechaExamen
+	calificacion.Calificacion = f.Calificacion
 }
 
 // uniqueMateria allows one grade per student, subject and period.
